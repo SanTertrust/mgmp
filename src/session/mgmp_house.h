@@ -108,6 +108,12 @@ void house_on_do_interstitials(void* queue);
 void house_set_go_on_adventure_orig(void* fn);
 void house_on_go_on_adventure_pre(void* md, void* map_str, void* collars_vec, void* cat_ids_buf);
 
+void house_set_defend_house_orig(void* fn);
+void house_on_defend_house_pre(void* md, void* boss_str, void* cat_ids_buf);
+void house_on_defend_house_cb_pre();
+void house_on_defend_house_cb_post();
+void house_on_continue_house_boss_pre();
+
 void house_set_poop_pop_orig(void* fn);
 void house_on_poop_pop(void* piece);
 

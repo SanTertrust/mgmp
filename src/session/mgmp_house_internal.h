@@ -41,6 +41,7 @@ using FnPodBufResize          = void(__fastcall*)(void* pod, uint32_t count);
 using FnVecInterEmplace       = void*(__fastcall*)(void* vec, void* where, const void* elem);
 using FnDoInterstitials       = void(__fastcall*)(void* iq);
 using FnGoOnAdventure         = void(__fastcall*)(void* md, void* map_str, void* collars_vec, void* cat_ids_buf);
+using FnDefendHouse           = void(__fastcall*)(void* md, void* boss_str, void* cat_ids_buf);
 using FnDirectorAddScene      = void*(__fastcall*)(void* dir, void* std_str);
 using FnCreateActSel          = void*(__fastcall*)(void* scene, void* entity);
 using FnAnimatorSetState      = void(__fastcall*)(void* animator, int32_t state, void* substate);
@@ -137,6 +138,7 @@ struct HouseState {
     FnVecInterEmplace       vec_inter_empl  = nullptr;
     FnDoInterstitials       do_interstitials= nullptr;
     FnGoOnAdventure         go_on_adv       = nullptr;
+    FnDefendHouse           defend_house    = nullptr;
     FnVoidPtr               poop_pop_orig   = nullptr;
     FnVoidPtr               autosave_house  = nullptr;
     FnVoidPtr               furn_remove     = nullptr;
@@ -165,7 +167,11 @@ struct HouseState {
     bool      need_day_publish = false;
     bool      need_ret_publish = false;
     bool      need_adv_publish = false;
+    bool      need_house_boss_publish = false;
     bool      need_prep_publish= false;
+    bool      in_house_boss_prep = false;
+    bool      house_boss_active = false;
+    uint64_t  house_boss_rng[4] = {};
     bool      need_baseline    = false;
     bool      need_roster_publish = false;
     bool      suppress_local_drag = false;
@@ -264,6 +270,12 @@ struct HouseState {
     uint32_t                  pending_class_chooser_gen = 0;
     bool                      has_pending_class_chooser = false;
     uint32_t                  entered_class_chooser_gen = 0;
+    HousePrepMsg              pending_defend_house{};
+    uint32_t                  pending_defend_house_gen = 0;
+    bool                      has_pending_defend_house = false;
+    uint32_t                  entered_defend_house_gen = 0;
+    uint64_t                  client_house_boss_rng[4] = {};
+    bool                      has_client_house_boss_rng = false;
 
     // Peer cursors & diagnostics
     PeerCursorState peer_cursors[kMaxPeers];
@@ -324,6 +336,7 @@ void prep_client_pump();
 void prep_on_message(uint8_t from, const NetMsg& m);
 
 // --- Checkpoint reload & live CatData sync (mgmp_reload.cpp) ----------------
+bool has_active_transition();
 bool reload_client_pump();
 void apply_client_cat_records();
 

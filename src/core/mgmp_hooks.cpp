@@ -165,6 +165,11 @@ fn_this       o_FurniturePoopPop   = nullptr;
 fn_this       o_MewDirAutoSaveHouse = nullptr;
 using fn_go_adv = void(__fastcall*)(void*, void*, void*, void*);
 fn_go_adv     o_GoOnAdventure      = nullptr;
+using fn_defend_house = void(__fastcall*)(void*, void*, void*);
+using fn_this_ret     = void*(__fastcall*)(void*);
+fn_defend_house o_DefendHouse       = nullptr;
+fn_this_ret     o_DefendHouseCb     = nullptr;
+fn_this_ret     o_ContinueHouseBoss = nullptr;
 
 // ---- shared formatting helpers -------------------------------------------
 
@@ -827,6 +832,24 @@ void __fastcall h_GoOnAdventure(void* self, void* map_str, void* collars_vec, vo
     o_GoOnAdventure(self, map_str, collars_vec, cat_ids_buf);
 }
 
+void __fastcall h_DefendHouse(void* self, void* boss_str, void* cat_ids_buf) {
+    if (!house_allows_local_mutations()) return;
+    house_on_defend_house_pre(self, boss_str, cat_ids_buf);
+    o_DefendHouse(self, boss_str, cat_ids_buf);
+}
+
+void* __fastcall h_DefendHouseCb(void* self) {
+    house_on_defend_house_cb_pre();
+    void* ret = o_DefendHouseCb(self);
+    house_on_defend_house_cb_post();
+    return ret;
+}
+
+void* __fastcall h_ContinueHouseBoss(void* self) {
+    house_on_continue_house_boss_pre();
+    return o_ContinueHouseBoss(self);
+}
+
 void __fastcall h_TurnOrderPortrait(void* self) {
     o_TurnOrderPortrait(self);
     combatlock_on_turn_portrait(self);
@@ -1024,6 +1047,9 @@ const Binding kBindings[] = {
     { T_ReturnCatFromAdv,   (void*)&h_ReturnCatFromAdv,   (void**)&o_ReturnCatFromAdv   },
     { T_DoInterstitials,    (void*)&h_DoInterstitials,    (void**)&o_DoInterstitials    },
     { T_GoOnAdventure,      (void*)&h_GoOnAdventure,      (void**)&o_GoOnAdventure      },
+    { T_DefendHouse,        (void*)&h_DefendHouse,        (void**)&o_DefendHouse        },
+    { T_DefendHouseCb,      (void*)&h_DefendHouseCb,      (void**)&o_DefendHouseCb      },
+    { T_ContinueHouseBoss,  (void*)&h_ContinueHouseBoss,  (void**)&o_ContinueHouseBoss  },
 };
 
 // Install one binding. Returns true only if it went live on THIS call, so a
@@ -1136,6 +1162,7 @@ int hooks_install() {
         if (install_one(b, /*announce_off=*/true)) ++installed;
     house_set_do_interstitials_orig((void*)o_DoInterstitials);
     house_set_go_on_adventure_orig((void*)o_GoOnAdventure);
+    house_set_defend_house_orig((void*)o_DefendHouse);
     house_set_poop_pop_orig((void*)o_FurniturePoopPop);
     house_set_autosave_orig((void*)o_MewDirAutoSaveHouse);
     house_set_gain_favor_orig((void*)o_GlobalProgGainFavor);
@@ -1157,7 +1184,10 @@ int hooks_install_late() {
     // mgmp_aim refuses to call the ability highlight without it. Skipping this
     // would leave the aim preview permanently disarmed in exactly the session
     // that just fixed its hooks.
-    if (installed) aim_on_hooks_installed();
+    if (installed) {
+        house_set_defend_house_orig((void*)o_DefendHouse);
+        aim_on_hooks_installed();
+    }
     return installed;
 }
 

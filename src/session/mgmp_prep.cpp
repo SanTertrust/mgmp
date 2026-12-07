@@ -3,10 +3,12 @@
 
 #include "mgmp_house_internal.h"
 #include "mgmp_leave.h"
+#include "mgmp_lockstep.h"
 #include "mgmp_log.h"
 #include "mgmp_mem.h"
 #include "mgmp_net.h"
 #include "mgmp_resolve.h"
+#include "mgmp_rng.h"
 #include "mgmp_savefile.h"
 
 #include <cstdio>
@@ -409,10 +411,11 @@ void host_poll_prep_state() {
     mem_read((const uint8_t*)director + kDir_CatRegistry, &reg, sizeof(reg));
 
     HousePrepMsg msg{};
-    msg.generation   = g.generation;
-    msg.active       = 1;
-    msg.stage        = (uint8_t)g.prep_stage;
-    msg.collar_count = g.last_prep.collar_count;
+    msg.generation    = g.generation;
+    msg.active        = 1;
+    msg.stage         = (uint8_t)g.prep_stage;
+    msg.is_house_boss = g.last_prep.is_house_boss;
+    msg.collar_count  = g.last_prep.collar_count;
     memcpy(msg.map_name, g.last_prep.map_name, sizeof(msg.map_name));
     memcpy(msg.collars,  g.last_prep.collars,  sizeof(msg.collars));
     msg.count        = (uint8_t)count;
@@ -477,21 +480,32 @@ void prep_host_pump(bool has_house, bool suspended) {
             host_poll_prep_state();
             log_line("HOUSE", "host prep stage -> %u (gen=%u)",
                      (unsigned)detected, g.generation);
-        } else if (detected == PrepStage::None && has_house && !suspended) {
-            // Host pressed Back out of Prep and returned to House.
-            g.phase      = HostPhase::House;
-            g.prep_stage = PrepStage::None;
-            g.have_prep  = false;
-            HousePrepMsg clear_prep{};
-            clear_prep.generation = g.generation;
-            clear_prep.active     = 0;
-            clear_prep.stage      = (uint8_t)PrepStage::None;
-            net_send_house_prep(clear_prep);
-            HousePhaseMsg pm{ g.generation, (uint8_t)HostPhase::House, 0 };
-            net_send_house_phase(pm);
-            rebuild_actor_map();
-            send_baseline(kNoPeer, true);
-            log_line("HOUSE", "host backed out of Prep back to House (gen=%u)", g.generation);
+        } else if (detected == PrepStage::None && has_house && !suspended && !has_active_transition()) {
+            // DefendHouse pauses House (kScene_Paused) instead of suspending it
+            // while transitioning into StorageItems; do not misread that pause
+            // as backing out to House.
+            const void* hs = nullptr;
+            bool hs_susp = false;
+            uint8_t house_paused = 0;
+            if (leave_find_scene(kScene_House, &hs, &hs_susp) && hs)
+                mem_read((const uint8_t*)hs + kScene_Paused, &house_paused, 1);
+            if (!house_paused) {
+                // Host pressed Back out of Prep and returned to House.
+                g.phase             = HostPhase::House;
+                g.prep_stage        = PrepStage::None;
+                g.in_house_boss_prep = false;
+                g.have_prep         = false;
+                HousePrepMsg clear_prep{};
+                clear_prep.generation = g.generation;
+                clear_prep.active     = 0;
+                clear_prep.stage      = (uint8_t)PrepStage::None;
+                net_send_house_prep(clear_prep);
+                HousePhaseMsg pm{ g.generation, (uint8_t)HostPhase::House, 0 };
+                net_send_house_phase(pm);
+                rebuild_actor_map();
+                send_baseline(kNoPeer, true);
+                log_line("HOUSE", "host backed out of Prep back to House (gen=%u)", g.generation);
+            }
         }
     }
 }
@@ -565,6 +579,52 @@ void prep_client_pump() {
         }
     }
 
+    // Client: enter DefendHouse StorageItems when host starts a House Boss fight.
+    if (g.has_pending_defend_house && g.pending_defend_house_gen == g.client_gen &&
+        g.reload_stage == 0 && !savefile_has_pending()) {
+        const void* ss = nullptr;
+        bool ss_susp = false;
+        const void* hs = nullptr;
+        bool hs_susp = false;
+        const void* st = nullptr;
+        bool st_susp = false;
+        if (!leave_find_scene(kScene_SaveSelect, &ss, &ss_susp) &&
+            leave_find_scene(kScene_House, &hs, &hs_susp) && hs &&
+            !leave_find_scene("StorageItems", &st, &st_susp)) {
+            void* client_md = nullptr;
+            if (g.director_slot)
+                mem_read(g.director_slot, &client_md, sizeof(client_md));
+            if (client_md && g.defend_house && g.str_assign && g.podbuf_resize) {
+                const auto& pm = g.pending_defend_house;
+                uint8_t boss_s[32];
+                memset(boss_s, 0, sizeof(boss_s));
+                uint64_t sso = 15;
+                memcpy(boss_s + 24, &sso, 8);
+                g.str_assign(boss_s, pm.map_name, strlen(pm.map_name));
+
+                uint8_t cat_ids[16];
+                memset(cat_ids, 0, sizeof(cat_ids));
+                if (pm.count > 0) {
+                    g.podbuf_resize(cat_ids, pm.count);
+                    uint32_t cnt = pm.count;
+                    memcpy(cat_ids + 4, &cnt, 4);
+                    int64_t* ptr = nullptr;
+                    memcpy(&ptr, cat_ids + 8, 8);
+                    if (ptr) {
+                        for (uint8_t i = 0; i < pm.count; ++i)
+                            ptr[i] = pm.cats[i].cat_id;
+                    }
+                }
+
+                log_line("HOUSE", "client entering DefendHouse StorageItems (boss=%s, cats=%u)",
+                         pm.map_name, (unsigned)pm.count);
+                g.defend_house(client_md, boss_s, cat_ids);
+                g.has_pending_defend_house = false;
+                g.entered_defend_house_gen = g.client_gen;
+            }
+        }
+    }
+
     // Client: mirror host's collar/item assignments & cat carousel focus in prep screens.
     client_sync_class_chooser();
     client_sync_storage_items();
@@ -588,9 +648,13 @@ void prep_client_pump() {
                 g.have_prep = false;
                 g.has_pending_class_chooser = false;
                 g.entered_class_chooser_gen = 0;
+                g.has_pending_defend_house = false;
+                g.entered_defend_house_gen = 0;
                 const void* hs = nullptr; bool hs_susp = false;
-                if (leave_find_scene(kScene_House, &hs, &hs_susp) && hs)
+                if (leave_find_scene(kScene_House, &hs, &hs_susp) && hs) {
                     *(uint8_t*)((uintptr_t)hs + kScene_Suspended) = 0;
+                    *(uint8_t*)((uintptr_t)hs + kScene_Paused)    = 0;
+                }
                 log_line("HOUSE", "client backed out of Prep back to House");
             }
         } else if (g.phase == HostPhase::Prep && g.have_prep) {
@@ -662,6 +726,12 @@ void prep_on_message(uint8_t from, const NetMsg& m) {
         g.pending_class_chooser     = hp;
         g.pending_class_chooser_gen = hp.generation;
         g.has_pending_class_chooser = true;
+    } else if (hp.active && hp.is_house_boss && hp.map_name[0] &&
+               hp.stage == (uint8_t)PrepStage::StorageItems &&
+               g.entered_defend_house_gen != hp.generation) {
+        g.pending_defend_house     = hp;
+        g.pending_defend_house_gen = hp.generation;
+        g.has_pending_defend_house = true;
     }
 }
 
@@ -763,6 +833,104 @@ void house_on_go_on_adventure_pre(void* /*md*/, void* map_str, void* collars_vec
     net_send_house_prep(msg);
     log_line("HOUSE", "host entered ClassChooser (gen=%u, map=%s, cats=%u, collars=%u)",
              g.generation, msg.map_name, (unsigned)msg.count, (unsigned)msg.collar_count);
+}
+
+void house_set_defend_house_orig(void* fn) {
+    house_detail::g.defend_house = (house_detail::FnDefendHouse)fn;
+}
+
+void house_on_defend_house_pre(void* /*md*/, void* boss_str, void* cat_ids_buf) {
+    auto& g = house_detail::g;
+    if (!g.on || g.is_client) return;
+    house_detail::host_release_all_captures();
+    if (g.generation == 0) g.generation = 1;
+    g.phase             = HostPhase::Prep;
+    g.prep_stage        = PrepStage::StorageItems;
+    g.in_house_boss_prep = true;
+
+    HousePrepMsg msg{};
+    msg.generation    = g.generation;
+    msg.active        = 1;
+    msg.stage         = (uint8_t)PrepStage::StorageItems;
+    msg.is_house_boss = 1;
+    if (boss_str)
+        mem_read_std_string(boss_str, msg.map_name, sizeof(msg.map_name));
+
+    const void* reg = house_detail::current_cat_registry();
+    if (cat_ids_buf) {
+        uint32_t count = 0;
+        const int64_t* ids = nullptr;
+        mem_read((const uint8_t*)cat_ids_buf + 4, &count, sizeof(count));
+        mem_read((const uint8_t*)cat_ids_buf + 8, &ids,   sizeof(ids));
+        if (count > kMaxPrepCats) count = kMaxPrepCats;
+        msg.count = (uint8_t)count;
+        for (uint8_t i = 0; i < msg.count; ++i) {
+            int64_t cid = 0;
+            if (ids) mem_read(ids + i, &cid, sizeof(cid));
+            msg.cats[i].cat_id = cid;
+            if (reg && cid != 0 && g.cat_by_id) {
+                const auto* cat = static_cast<const uint8_t*>(g.cat_by_id(reg, cid));
+                if (cat) {
+                    mem_read_std_string(cat + kCatData_Class, msg.cats[i].cat_class,
+                                        sizeof(msg.cats[i].cat_class));
+                    house_detail::read_prep_equipment(cat, msg.cats[i]);
+                }
+            }
+        }
+    }
+
+    g.last_prep = msg;
+    g.have_prep = true;
+
+    HousePhaseMsg pm{ g.generation, (uint8_t)HostPhase::Prep, 0 };
+    net_send_house_phase(pm);
+    net_send_house_prep(msg);
+    log_line("HOUSE", "host entered DefendHouse StorageItems (gen=%u, boss=%s, cats=%u)",
+             g.generation, msg.map_name, (unsigned)msg.count);
+}
+
+void house_on_defend_house_cb_pre() {
+    auto& g = house_detail::g;
+    if (!g.on || g.is_client) return;
+    g.suppress_autosave_publish = true;
+    memset(g.house_boss_rng, 0, sizeof(g.house_boss_rng));
+    if (uint64_t* s = rng_global_stream()) {
+        for (int i = 0; i < 4; ++i)
+            g.house_boss_rng[i] = s[i];
+    }
+    const uint64_t bid = g.house_boss_rng[0] ? g.house_boss_rng[0] : 1ULL;
+    lockstep_enter_battle(bid);
+    log_line("HOUSE", "host starting house-boss battle (rng=%016llx, bid=%016llx)",
+             (unsigned long long)g.house_boss_rng[0], (unsigned long long)bid);
+}
+
+void house_on_defend_house_cb_post() {
+    auto& g = house_detail::g;
+    if (!g.on || g.is_client) return;
+    g.suppress_autosave_publish = false;
+    g.phase                   = HostPhase::Adventure;
+    g.prep_stage              = PrepStage::None;
+    g.in_house_boss_prep      = false;
+    g.house_boss_active       = true;
+    g.need_prep_publish       = false;
+    g.waiting_first_node      = false;
+    g.need_adv_publish        = false;
+    g.need_house_boss_publish = true;
+    if (g.generation == 0) g.generation = 1;
+    log_line("HOUSE", "host started house-boss battle -- scheduling checkpoint + RNG publish");
+}
+
+void house_on_continue_house_boss_pre() {
+    auto& g = house_detail::g;
+    if (!g.on || !g.is_client || !g.has_client_house_boss_rng) return;
+    if (uint64_t* s = rng_global_stream()) {
+        for (int i = 0; i < 4; ++i)
+            s[i] = g.client_house_boss_rng[i];
+    }
+    const uint64_t bid = g.client_house_boss_rng[0] ? g.client_house_boss_rng[0] : 1ULL;
+    lockstep_enter_battle(bid);
+    log_line("HOUSE", "client applied host house-boss RNG %016llx before Battle",
+             (unsigned long long)g.client_house_boss_rng[0]);
 }
 
 } // namespace mgmp

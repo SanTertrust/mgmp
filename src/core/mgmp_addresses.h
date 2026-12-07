@@ -112,6 +112,9 @@ enum Target : int {
     T_GlobalProgGainFavor,    // glaiel::GlobalProgressionData::GainFavor(NPC, CatData*, int)
     T_AbilityChooserUpdate,   // glaiel::AbilityChooser::update()
     T_AbilityChooserClose,    // glaiel::AbilityChooser::close(int)
+    T_DefendHouse,            // glaiel::MewDirector::DefendHouse(boss, cats)
+    T_DefendHouseCb,          // glaiel::MewDirector::DefendHouse::<lambda_1>::operator()
+    T_ContinueHouseBoss,      // glaiel::MewDirector::ContinueAdventure::<lambda_1>::operator()
     T_COUNT
 };
 
@@ -523,6 +526,9 @@ static const TargetDesc kTargets[T_COUNT] = {
     { 0x001C1650, "NPCFAVOR",    "glaiel::GlobalProgressionData::GainFavor" },
     { 0x00053D30, "ACUPD",       "glaiel::AbilityChooser::update" },
     { 0x00053D70, "ACCLOSE",     "glaiel::AbilityChooser::close(int)" },
+    { 0x003B1680, "DEFENDHOUSE", "glaiel::MewDirector::DefendHouse" },
+    { 0x003B1830, "DEFENDCB",    "glaiel::MewDirector::DefendHouse::<lambda_1>::operator()" },
+    { 0x003BD5E0, "CONTHBOSS",   "glaiel::MewDirector::ContinueAdventure::<lambda_1>::operator()" },
 };
 
 // Coarse module guard, checked before the per-target signatures.

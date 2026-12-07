@@ -161,6 +161,9 @@ void clear_generation_state() {
     g.sent_map_generation = 0;
     g.has_pending_class_chooser = false;
     g.entered_class_chooser_gen = 0;
+    g.has_pending_defend_house = false;
+    g.entered_defend_house_gen = 0;
+    g.in_house_boss_prep = false;
     g.queued_interstitial_blob.clear();
     g.has_queued_interstitial = false;
     g.queued_baseline_cats.clear();
@@ -298,9 +301,15 @@ void house_init() {
     g.roster_rev = 1;
     g.waiting_first_node = false;
     g.need_adv_publish = false;
+    g.need_house_boss_publish = false;
     g.need_day_publish = false;
     g.need_ret_publish = false;
     g.need_prep_publish = false;
+    g.in_house_boss_prep = false;
+    g.house_boss_active = false;
+    memset(g.house_boss_rng, 0, sizeof(g.house_boss_rng));
+    memset(g.client_house_boss_rng, 0, sizeof(g.client_house_boss_rng));
+    g.has_client_house_boss_rng = false;
     g.need_baseline = false;
     g.in_pass_day = false;
     g.in_return = false;
@@ -433,6 +442,27 @@ void house_pump() {
             if (savefile_publish_active(kNoPeer, /*fresh=*/true, /*flush_adventure=*/false)) {
                 g.need_prep_publish = false;
                 host_poll_prep_state();
+            }
+        }
+        if (g.need_house_boss_publish) {
+            if (savefile_publish_active(kNoPeer, /*fresh=*/true, /*flush_adventure=*/false)) {
+                g.need_house_boss_publish = false;
+                HousePhaseMsg pm{};
+                pm.generation = g.generation;
+                pm.phase      = (uint8_t)HostPhase::Adventure;
+                pm.flags      = kHousePhaseFlag_HouseBoss;
+                memcpy(pm.rng_state, g.house_boss_rng, sizeof(pm.rng_state));
+                net_send_house_phase(pm);
+                uint8_t ids[kMaxPeers]{};
+                if (net_peer_ids(ids, kMaxPeers)) {
+                    for (uint8_t i = 0; i < net_peer_count(); ++i) {
+                        const uint8_t peer = ids[i];
+                        if (peer == kHostPeer || peer >= kMaxPeers) continue;
+                        g.peer_needs_checkpoint[peer] = false;
+                    }
+                }
+                log_line("HOUSE", "published house-boss checkpoint + RNG %016llx (gen=%u)",
+                         (unsigned long long)g.house_boss_rng[0], g.generation);
             }
         }
         bool map_suspended = false;
@@ -592,12 +622,22 @@ void house_on_message(uint8_t from, const NetMsg& m) {
                     // Clear House actor references before adventure transition.
                     g.has_pending_class_chooser = false;
                     g.entered_class_chooser_gen = 0;
+                    g.has_pending_defend_house = false;
+                    g.entered_defend_house_gen = 0;
                     g.prep_stage = PrepStage::None;
                     g.client_map_generation = pm.generation;
                     g.sent_map_generation = 0;
                     g.cat_actors.clear();
                     g.current_house = nullptr;
                     g.current_scene = nullptr;
+                    if (pm.flags & kHousePhaseFlag_HouseBoss) {
+                        memcpy(g.client_house_boss_rng, pm.rng_state, sizeof(g.client_house_boss_rng));
+                        g.has_client_house_boss_rng = true;
+                        const uint64_t bid = pm.rng_state[0] ? pm.rng_state[0] : 1ULL;
+                        lockstep_enter_battle(bid);
+                        log_line("HOUSE", "<- HOUSE_BOSS phase gen=%u rng=%016llx",
+                                 pm.generation, (unsigned long long)pm.rng_state[0]);
+                    }
                 }
             }
             break;

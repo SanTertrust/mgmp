@@ -17,7 +17,6 @@
 
 namespace mgmp {
 namespace house_detail {
-namespace {
 
 // True while any glaiel::Transition component is live in the "Transition"
 // scene (e.g. MapScreen::EnterNode's HOME cutscene transition whose callback
@@ -31,8 +30,6 @@ bool has_active_transition() {
     uint32_t count = 0;
     return get_cached_list(const_cast<void*>(ts), kCompId_Transition, &list, &count) && count > 0;
 }
-
-} // namespace
 
 void apply_client_cat_records() {
     if (g.queued_cat_records.empty() || !g.cat_by_id || !g.current_house) return;
@@ -145,10 +142,28 @@ bool reload_client_pump() {
 
 bool house_catchup(uint8_t peer) {
     auto& g = house_detail::g;
-    if (!g.on || g.is_client || !house_in_house_or_prep())
+    if (!g.on || g.is_client)
         return false;
 
-    if (g.need_adv_publish || g.need_prep_publish || g.need_day_publish || g.need_ret_publish) {
+    // Mid-house-boss battle catchup: deliver the house-boss RNG seed and
+    // phase flag first, then return false so session_on_hello continues with
+    // savefile_catchup + lockstep_catchup.
+    if (g.phase == HostPhase::Adventure && g.house_boss_active) {
+        HousePhaseMsg pm{};
+        pm.generation = g.generation;
+        pm.phase      = (uint8_t)HostPhase::Adventure;
+        pm.flags      = kHousePhaseFlag_HouseBoss;
+        memcpy(pm.rng_state, g.house_boss_rng, sizeof(pm.rng_state));
+        net_send_house_phase_to(peer, pm);
+        log_line("HOUSE", "catch-up sent house-boss RNG %016llx to peer %u",
+                 (unsigned long long)g.house_boss_rng[0], (unsigned)peer);
+        return false;
+    }
+
+    if (!house_in_house_or_prep())
+        return false;
+
+    if (g.need_adv_publish || g.need_house_boss_publish || g.need_prep_publish || g.need_day_publish || g.need_ret_publish) {
         g.peer_needs_checkpoint[peer] = true;
         log_line("HOUSE", "deferring catch-up for peer %u until checkpoint commits", (unsigned)peer);
         return true;
@@ -215,7 +230,8 @@ void house_on_autosave_house() {
     if (!g.on || g.is_client) return;
     if (g.phase != HostPhase::House) return;
     if (g.in_pass_day || g.in_return || g.suppress_autosave_publish ||
-        g.need_day_publish || g.need_ret_publish || g.need_adv_publish || g.need_prep_publish)
+        g.need_day_publish || g.need_ret_publish || g.need_adv_publish ||
+        g.need_house_boss_publish || g.need_prep_publish)
         return;
     g.need_roster_publish = true;
     log_line("HOUSE", "host AutoSaveHouse -> scheduling checkpoint publish");
@@ -246,7 +262,10 @@ void house_on_return_house_pre(bool success) {
     g.phase = HostPhase::House;
     g.waiting_first_node = false;
     g.need_adv_publish = false;
+    g.need_house_boss_publish = false;
     g.need_prep_publish = false;
+    g.in_house_boss_prep = false;
+    g.house_boss_active = false;
     // Reset per-run follow state so the next adventure starts clean.
     follow_forget();
     lockstep_leave_run();

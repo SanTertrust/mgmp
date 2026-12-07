@@ -287,6 +287,9 @@ void hooks_implied_by(bool net_configured) {
         if (tune::kHouseCoop) {
             for (int t = T_HouseTestInit; t <= T_GoOnAdventure; ++t)
                 g_cfg.hook[t] = true;
+            g_cfg.hook[T_DefendHouse]       = true;
+            g_cfg.hook[T_DefendHouseCb]     = true;
+            g_cfg.hook[T_ContinueHouseBoss] = true;
         }
     }
 
@@ -298,6 +301,9 @@ void hooks_implied_by(bool net_configured) {
         if (tune::kHouseCoop) {
             for (int t = T_HouseTestInit; t <= T_GoOnAdventure; ++t)
                 g_cfg.hook[t] = true;
+            g_cfg.hook[T_DefendHouse]       = true;
+            g_cfg.hook[T_DefendHouseCb]     = true;
+            g_cfg.hook[T_ContinueHouseBoss] = true;
         }
     }
 }

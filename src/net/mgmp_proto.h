@@ -52,7 +52,7 @@ namespace mgmp {
 // So: if the value a peer puts in a message changes meaning, that is a protocol
 // change even when every byte stays where it was. Refusing at connect is free;
 // diagnosing it from a turn-0 halt is not.
-constexpr uint32_t kProtoVersion = 43;  // House remote pipe donation & NPC progress sync
+constexpr uint32_t kProtoVersion = 44;  // House Boss (DefendHouse) prep & direct-battle RNG sync
 
 // A frame's payload may not exceed this. RUNSTATE (phase 5) is the only message
 // that will ever approach it; everything in phase 4 is under 128 bytes.
@@ -877,6 +877,7 @@ struct HousePrepMsg {
     uint32_t     generation     = 0;
     uint8_t      active         = 0;
     uint8_t      stage          = 0;
+    uint8_t      is_house_boss  = 0;
     uint8_t      count          = 0;
     uint8_t      collar_count   = 0;
     int64_t      focused_cat_id = 0;
@@ -886,10 +887,14 @@ struct HousePrepMsg {
     HousePrepCat cats[kMaxPrepCats] = {};
 };
 
+constexpr uint8_t kHousePhaseFlag_MapReady  = 0x01; // client -> host: Adventure Map loaded
+constexpr uint8_t kHousePhaseFlag_HouseBoss = 0x02; // host -> client: direct-to-Battle house boss + rng_state
+
 struct HousePhaseMsg {
-    uint32_t generation = 0;
-    uint8_t  phase      = 0;
-    uint8_t  flags      = 0;
+    uint32_t generation   = 0;
+    uint8_t  phase        = 0;
+    uint8_t  flags        = 0;
+    uint64_t rng_state[4] = {};
 };
 
 constexpr uint32_t kMaxHouseInterstitialBytes = 4u << 20; // 4 MiB
@@ -1483,6 +1488,7 @@ inline uint32_t enc_house_prep(uint8_t* p, uint32_t cap, const HousePrepMsg& m) 
     w.u32v(m.generation);
     w.u8v(m.active);
     w.u8v(m.stage);
+    w.u8v(m.is_house_boss);
     uint8_t n = m.count > kMaxPrepCats ? kMaxPrepCats : m.count;
     w.u8v(n);
     uint8_t nc = m.collar_count > kMaxPrepCollars ? kMaxPrepCollars : m.collar_count;
@@ -1510,6 +1516,10 @@ inline uint32_t enc_house_phase(uint8_t* p, uint32_t cap, const HousePhaseMsg& m
     w.u32v(m.generation);
     w.u8v(m.phase);
     w.u8v(m.flags);
+    if (m.flags & kHousePhaseFlag_HouseBoss) {
+        for (int i = 0; i < 4; ++i)
+            w.u64v(m.rng_state[i]);
+    }
     return w.ok ? w.len : 0;
 }
 
@@ -1955,11 +1965,12 @@ inline bool dec_house_cursor(Reader& r, HouseCursorMsg& m) {
 }
 
 inline bool dec_house_prep(Reader& r, HousePrepMsg& m) {
-    m.generation   = r.u32v();
-    m.active       = r.u8v();
-    m.stage        = r.u8v();
-    m.count        = r.u8v();
-    m.collar_count = r.u8v();
+    m.generation    = r.u32v();
+    m.active        = r.u8v();
+    m.stage         = r.u8v();
+    m.is_house_boss = r.u8v();
+    m.count         = r.u8v();
+    m.collar_count  = r.u8v();
     if (!r.ok || m.count > kMaxPrepCats || m.collar_count > kMaxPrepCollars) return false;
     m.focused_cat_id = (int64_t)r.u64v();
     m.focused_index  = (int32_t)r.u32v();
@@ -1982,6 +1993,11 @@ inline bool dec_house_phase(Reader& r, HousePhaseMsg& m) {
     m.generation = r.u32v();
     m.phase      = r.u8v();
     m.flags      = r.u8v();
+    memset(m.rng_state, 0, sizeof(m.rng_state));
+    if (m.flags & kHousePhaseFlag_HouseBoss) {
+        for (int i = 0; i < 4; ++i)
+            m.rng_state[i] = r.u64v();
+    }
     return r.ok;
 }
 
