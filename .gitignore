@@ -65,3 +65,7 @@ desktop.ini
 .DS_Store
 
 !third_party/**
+docs/big_party_research.md
+PLAN.md
+ROADMAP.md
+TODO.md

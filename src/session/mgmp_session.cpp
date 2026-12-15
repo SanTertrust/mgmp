@@ -514,8 +514,14 @@ void session_update() {
                 set_status("failed: %s", net_error());
                 log_line("SESSION", "!! connection failed in Ready phase: %s", net_error());
             } else {
-                set_status("disconnected -- press Join to reconnect");
-                log_line("SESSION", "!! connection closed in Ready phase -- ready to reconnect");
+                const char* why = net_error();
+                if (why && why[0]) {
+                    set_status("disconnected (%s) -- press Join to reconnect", why);
+                    log_line("SESSION", "!! connection closed in Ready phase (%s) -- ready to reconnect", why);
+                } else {
+                    set_status("disconnected -- press Join to reconnect");
+                    log_line("SESSION", "!! connection closed in Ready phase -- ready to reconnect");
+                }
             }
         }
         return;
@@ -666,7 +672,11 @@ void session_update() {
     }
 
     if (net_state() == NetState::Failed) set_status("failed: %s", net_error());
-    else if (net_state() == NetState::Closed) set_status("peer disconnected");
+    else if (net_state() == NetState::Closed) {
+        const char* why = net_error();
+        if (why && why[0]) set_status("peer disconnected (%s)", why);
+        else               set_status("peer disconnected");
+    }
 }
 
 bool        session_ready()  { return g.phase == Phase::Ready; }

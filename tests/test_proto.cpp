@@ -197,22 +197,16 @@ int main() {
         check(r.pos == r.len, "consumed exactly the frame");
     }
     {
-        // The tile reaches a game function that indexes the tactics grid, the
-        // same hazard CURSOR's does, so it is refused at the decoder.
-        AimMsg a{}; a.active = 1; a.tx = 999999;
+        // Off-board sentinel coordinates (e.g. (-4000, -4000) when a cat is
+        // swallowed/carried and uses LennyStruggle) must decode without closing
+        // the connection; grid-indexing calls guard bounds at the use site.
+        AimMsg a{}; a.cat = 8; a.active = 1; a.tx = -4000; a.ty = -4000; a.dx = 0; a.dy = -1;
+        strcpy(a.gon, "LennyStruggle");
         uint32_t n = enc_aim(buf, sizeof(buf), a);
         Reader r(buf, n); r.u8v();
         AimMsg o{};
-        check(!dec_aim(r, o), "an out-of-range target is rejected");
-    }
-    {
-        // A direction is one step, never a vector across the board. Anything
-        // else means the fields moved.
-        AimMsg a{}; a.active = 1; a.dx = 50;
-        uint32_t n = enc_aim(buf, sizeof(buf), a);
-        Reader r(buf, n); r.u8v();
-        AimMsg o{};
-        check(!dec_aim(r, o), "an implausible direction is rejected");
+        check(dec_aim(r, o), "off-board sentinel target (-4000,-4000) decodes");
+        check(o.tx == -4000 && o.ty == -4000, "off-board sentinel target round-trips");
     }
     {
         AimMsg a{}; a.cat = 1; a.active = 1; a.tx = 2; a.ty = 3;

@@ -172,16 +172,43 @@ int free_link_slot() {
     return -1;
 }
 
+const char* wsa_err_name(int e) {
+    switch (e) {
+        case WSAEINTR:        return "WSAEINTR";
+        case WSAECONNABORTED: return "WSAECONNABORTED";
+        case WSAECONNRESET:   return "WSAECONNRESET";
+        case WSAENETRESET:    return "WSAENETRESET";
+        case WSAENOTCONN:     return "WSAENOTCONN";
+        case WSAESHUTDOWN:    return "WSAESHUTDOWN";
+        case WSAETIMEDOUT:    return "WSAETIMEDOUT";
+        case WSAECONNREFUSED: return "WSAECONNREFUSED";
+        case WSAENETUNREACH:  return "WSAENETUNREACH";
+        case WSAEHOSTUNREACH: return "WSAEHOSTUNREACH";
+        default:              return nullptr;
+    }
+}
+
 // Read exactly n bytes, or fail. Returns false on close/error/stop.
-bool recv_exact(SOCKET s, uint8_t* p, uint32_t n) {
+bool recv_exact(SOCKET s, uint8_t* p, uint32_t n, char* reason, size_t reason_cap) {
     uint32_t got = 0;
     while (got < n) {
-        if (InterlockedCompareExchange(&g.stop, 0, 0)) return false;
+        if (InterlockedCompareExchange(&g.stop, 0, 0)) {
+            if (reason) _snprintf_s(reason, reason_cap, _TRUNCATE, "local shutdown");
+            return false;
+        }
         int r = recv(s, (char*)(p + got), (int)(n - got), 0);
-        if (r == 0)  return false;                  // orderly shutdown
+        if (r == 0) {
+            if (reason) _snprintf_s(reason, reason_cap, _TRUNCATE, "peer closed connection cleanly (EOF)");
+            return false;
+        }
         if (r < 0) {
             int e = WSAGetLastError();
             if (e == WSAEINTR) continue;
+            const char* name = wsa_err_name(e);
+            if (reason) {
+                if (name) _snprintf_s(reason, reason_cap, _TRUNCATE, "recv error WSA %d (%s)", e, name);
+                else      _snprintf_s(reason, reason_cap, _TRUNCATE, "recv error WSA %d", e);
+            }
             return false;
         }
         got += (uint32_t)r;
@@ -328,7 +355,18 @@ DWORD WINAPI send_thread_proc(LPVOID param) {
                 }
                 const int chunk = (batch.size() - off > 65536u) ? 65536 : (int)(batch.size() - off);
                 int r = send(l.sock, (const char*)(batch.data() + off), chunk, 0);
-                if (r <= 0) { ok = false; break; }
+                if (r <= 0) {
+                    int e = (r < 0) ? WSAGetLastError() : 0;
+                    const char* name = (r < 0) ? wsa_err_name(e) : nullptr;
+                    if (name)
+                        log_line("NET", "!! send failed for peer %u (r=%d, WSA %d %s) -- closing",
+                                 (unsigned)l.id, r, e, name);
+                    else
+                        log_line("NET", "!! send failed for peer %u (r=%d, WSA %d) -- closing",
+                                 (unsigned)l.id, r, e);
+                    ok = false;
+                    break;
+                }
                 off += (size_t)r;
             }
             batch.clear();
@@ -458,17 +496,22 @@ void recv_loop(Link& link) {
     uint8_t* buf = (uint8_t*)malloc(kMaxFrame);
     if (!buf) { log_line("NET", "!! could not allocate a receive buffer"); return; }
 
+    char reason[128] = "local shutdown";
     for (;;) {
-        if (InterlockedCompareExchange(&g.stop, 0, 0)) break;
+        if (InterlockedCompareExchange(&g.stop, 0, 0)) {
+            _snprintf_s(reason, sizeof(reason), _TRUNCATE, "local shutdown");
+            break;
+        }
 
         uint32_t len = 0;
-        if (!recv_exact(link.sock, (uint8_t*)&len, 4)) break;
+        if (!recv_exact(link.sock, (uint8_t*)&len, 4, reason, sizeof(reason))) break;
         if (len < kEnvelopeBytes || len > kMaxFrame) {
             log_line("NET", "!! bad frame length %u from peer %u -- closing",
                      len, (unsigned)link.id);
+            _snprintf_s(reason, sizeof(reason), _TRUNCATE, "bad frame length %u", len);
             break;
         }
-        if (!recv_exact(link.sock, buf, len)) break;
+        if (!recv_exact(link.sock, buf, len, reason, sizeof(reason))) break;
 
         uint8_t         from    = buf[0];
         const uint8_t*  payload = buf + kEnvelopeBytes;
@@ -489,6 +532,7 @@ void recv_loop(Link& link) {
         if (!decode_into(payload, plen, m)) {
             log_line("NET", "!! undecodable %s frame from peer %u, %u bytes -- closing",
                      msg_name(payload[0]), (unsigned)from, plen);
+            _snprintf_s(reason, sizeof(reason), _TRUNCATE, "undecodable %s frame", msg_name(payload[0]));
             break;
         }
         m.from = from;
@@ -512,13 +556,14 @@ void recv_loop(Link& link) {
     if (link.sock != INVALID_SOCKET) { closesocket(link.sock); link.sock = INVALID_SOCKET; }
 
     if (!InterlockedCompareExchange(&g.stop, 0, 0)) {
-        log_line("NET", "peer %u disconnected", (unsigned)departed);
+        log_line("NET", "peer %u disconnected (%s)", (unsigned)departed, reason);
         if (g.role == NetRole::Host) {
             // One client leaving is not the end of the session for the others.
             // Whether the RUN can continue is the session layer's call; the
             // transport only reports the membership change.
             host_publish_roster();
         } else {
+            _snprintf_s(g.error, sizeof(g.error), _TRUNCATE, "%s", reason);
             set_state(NetState::Closed);
         }
     }
@@ -927,7 +972,10 @@ bool net_send(const uint8_t* payload, uint32_t len) {
 void net_disconnect_peer(uint8_t peer) {
     if (g.role != NetRole::Host) return;
     const int slot = link_slot_of(peer);
-    if (slot >= 0) shutdown(g.links[slot].sock, SD_BOTH);
+    if (slot >= 0) {
+        log_line("NET", "disconnecting peer %u locally", (unsigned)peer);
+        shutdown(g.links[slot].sock, SD_BOTH);
+    }
 }
 
 bool net_send_peer(uint8_t peer, const uint8_t* payload, uint32_t len) {

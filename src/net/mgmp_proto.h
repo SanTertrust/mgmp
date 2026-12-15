@@ -1749,12 +1749,10 @@ inline bool dec_aim(Reader& r, AimMsg& m) {
     m.tx = (int32_t)r.u32v(); m.ty = (int32_t)r.u32v();
     m.dx = (int32_t)r.u32v(); m.dy = (int32_t)r.u32v();
     r.str(m.gon, sizeof(m.gon));
-    // Both coordinates reach a game function that indexes the tactics grid, so
-    // they are bounded here rather than there. Loose on purpose, the same way
-    // CURSOR's are: the real grid size is only known with a live StatusMenu,
-    // and a wild-but-bounded tile draws nothing instead of faulting.
-    if (m.tx < -1000 || m.tx > 1000 || m.ty < -1000 || m.ty > 1000) return false;
-    if (m.dx <   -8  || m.dx >    8 || m.dy <   -8  || m.dy >    8) return false;
+    // Do not reject off-board sentinel coordinates (e.g. (-4000, -4000) when a
+    // cat is swallowed/carried) or unusual direction vectors as framing errors:
+    // returning false here closes the TCP link mid-battle for a cosmetic preview.
+    // Coordinate safety for grid-indexing calls is enforced in mgmp_aim.cpp.
     return r.ok;
 }
 

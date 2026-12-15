@@ -105,9 +105,11 @@ struct State {
 
     // What we last put on the wire, so an unchanged aim costs nothing.
     bool     sent_active = false;
+    uint64_t sent_battle_id = 0;
     uint32_t sent_cat = 0;
     uint8_t  sent_kind = 0, sent_index = 0;
     iVec2D   sent_target{}, sent_dir{};
+    char     sent_gon[64] = {};
     uint32_t sent_at = 0;
 
     uint32_t sent = 0, drawn = 0, refused_name = 0, hilite = 0;
@@ -187,8 +189,11 @@ void attack_range_under_move(void* brain, void* self, iVec2D target) {
     if (!mem_read((const uint8_t*)tobj + kTObj_Owner, &back, sizeof(back)) || back != self)
         return;
 
+    if (target.x < 0 || target.y < 0 || target.x > 1000 || target.y > 1000) return;
+
     iVec2D home{};
     if (!mem_read((const uint8_t*)tobj + kTObj_Tile, &home, sizeof(home))) return;
+    if (home.x < 0 || home.y < 0 || home.x > 1000 || home.y > 1000) return;
     if (home.x == target.x && home.y == target.y) return;   // nothing to preview
 
     __try {
@@ -345,26 +350,34 @@ void publish(void* brain, uint32_t cat) {
     }
 
     const uint32_t now = GetTickCount();
+    const bool stopped = g.sent_active && !m.active;
     const bool changed =
         (m.active != (g.sent_active ? 1 : 0)) ||
+        m.battle_id != g.sent_battle_id ||
         m.cat != g.sent_cat || m.slot_kind != g.sent_kind ||
         m.slot_index != g.sent_index ||
         m.tx != g.sent_target.x || m.ty != g.sent_target.y ||
-        m.dx != g.sent_dir.x    || m.dy != g.sent_dir.y;
+        m.dx != g.sent_dir.x    || m.dy != g.sent_dir.y ||
+        strcmp(m.gon, g.sent_gon) != 0;
 
     const uint32_t since = now - g.sent_at;
     if (!changed && since < kHeartbeatMs) return;
-    if (changed && since < kMinGapMs)     return;
+    // Never throttle the 1 -> 0 transition: if the player clicks or deselects
+    // right after aiming, the peer needs the clear immediately so their preview
+    // and combat-bar highlight don't stick.
+    if (changed && !stopped && since < kMinGapMs) return;
 
     if (!net_send_aim(m)) return;
     ++g.sent;
-    g.sent_active   = (m.active != 0);
-    g.sent_cat      = m.cat;
-    g.sent_kind     = m.slot_kind;
-    g.sent_index    = m.slot_index;
-    g.sent_target.x = m.tx; g.sent_target.y = m.ty;
-    g.sent_dir.x    = m.dx; g.sent_dir.y    = m.dy;
-    g.sent_at       = now;
+    g.sent_active    = (m.active != 0);
+    g.sent_battle_id = m.battle_id;
+    g.sent_cat       = m.cat;
+    g.sent_kind      = m.slot_kind;
+    g.sent_index     = m.slot_index;
+    g.sent_target.x  = m.tx; g.sent_target.y = m.ty;
+    g.sent_dir.x     = m.dx; g.sent_dir.y    = m.dy;
+    strncpy_s(g.sent_gon, m.gon, _TRUNCATE);
+    g.sent_at        = now;
 }
 
 void draw_held(void* brain, uint32_t cat) {
